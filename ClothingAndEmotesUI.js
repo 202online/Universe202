@@ -235,6 +235,9 @@ export class ClothingAndEmotesController {
     if (!window.goGoCarryout) {
       window.goGoCarryout = new GoGoCarryoutController(state, helpers);
     }
+    this._onAvatarReady = () => this.syncEquippedWardrobe();
+    window.addEventListener('u202-avatar-ready', this._onAvatarReady);
+    this.syncEquippedWardrobe();
   }
 
   _ensureWardrobeState() {
@@ -257,7 +260,24 @@ export class ClothingAndEmotesController {
       this.state.useCrewColorway ? '🎨 Applied Free <strong>Crew Colorway</strong>!' : '👕 Restored Personal Item Colors.',
       '#38BDF8'
     );
+    this.syncEquippedWardrobe();
     this.openWardrobeHub();
+  }
+
+  getEquippedPalette() {
+    return this.state.useCrewColorway
+      ? (this.state.crewPalette || window.crewSystem?.getActiveCrewPalette?.(this.state))
+      : null;
+  }
+
+  syncEquippedWardrobe() {
+    if (!this.avatarMgr?.equipCatalogItem) return;
+    const palette = this.getEquippedPalette();
+    for (const slot of ['Tops', 'Bottoms', 'Footwear', 'Accessories']) {
+      const item = TWOOH_TWO_WARDROBE_CATALOG.find((entry) => entry.id === this.state.equippedBySlot?.[slot]);
+      if (item) this.avatarMgr.equipCatalogItem(item, palette);
+      else this.avatarMgr.clearCatalogItem?.(slot);
+    }
   }
 
   equipOrBuyItem(itemId, useCreditCard = false) {
@@ -280,6 +300,9 @@ export class ClothingAndEmotesController {
     }
 
     this.state.equippedBySlot[item.slot] = item.id;
+    this.avatarMgr?.equipCatalogItem?.(item, this.getEquippedPalette());
+    this.state.avatarBaseId = this.avatarMgr?.equipped?.base || this.state.avatarBaseId;
+    window.saveState?.();
     this.h.addToast(`👕 Equipped <strong>${item.name}</strong>!`, '#10B981');
     this.openWardrobeHub();
   }
@@ -287,6 +310,8 @@ export class ClothingAndEmotesController {
   triggerEmote(emoteId) {
     const emote = AVATAR_EMOTES.find((e) => e.id === emoteId);
     if (!emote) return;
+    const pose = emoteId === 'emote_salute' ? 'wave' : (emoteId === 'emote_hype' ? 'cheer' : 'dance');
+    this.avatarMgr?.playEmote?.(pose, emote.durationMs);
     if (this._emoteTimer) clearInterval(this._emoteTimer);
 
     const root = this.avatarMgr?.playerRoot;

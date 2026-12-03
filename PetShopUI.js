@@ -6,7 +6,8 @@ import {
   PET_TIER_BRACKETS,
   AQUARIUM_PET_FISH,
   WildlifeAndPetShopEngine
-} from '../Core/WildlifeAndFishCatalog.js';
+} from './WildlifeAndFishCatalog.js';
+import { createProceduralPetGear } from './ProceduralPetAccessories.js';
 
 export const PET_GEAR_CATALOG = [
   // Collars & Neckwear
@@ -58,6 +59,7 @@ export class TwoohTwoPetShopUI {
     };
 
     this.petMesh = null;
+    this.petGear = null;
     this._ensureFreshRestock();
     this._syncEquippedPetOnBoot();
   }
@@ -82,7 +84,10 @@ export class TwoohTwoPetShopUI {
   _spawn3DPetFollower(petRecord) {
     if (!this.scene || !this.avatarMgr?.playerRoot) return;
     if (this.petMesh) {
+      this.petGear?.dispose();
+      this.petGear = null;
       this.scene.remove(this.petMesh);
+      this._disposePetMesh(this.petMesh);
       this.petMesh = null;
     }
     if (petRecord.species.tankOnly) return;
@@ -120,6 +125,27 @@ export class TwoohTwoPetShopUI {
     group.position.set(p.x + 1.8, p.y, p.z - 1.2);
     this.scene.add(group);
     this.petMesh = group;
+    this._sync3DPetGear();
+  }
+
+  _sync3DPetGear() {
+    if (!this.petMesh) return;
+    this.petGear?.dispose();
+    const equipped = this.state.equippedPetGear || {};
+    const items = [equipped.collar, equipped.head, equipped.back]
+      .map((id) => PET_GEAR_CATALOG.find((item) => item.id === id))
+      .filter(Boolean);
+    this.petGear = createProceduralPetGear(this.petMesh, items);
+  }
+
+  _disposePetMesh(root) {
+    const materials = new Set();
+    root.traverse((child) => {
+      child.geometry?.dispose();
+      const list = Array.isArray(child.material) ? child.material : [child.material];
+      list.forEach((material) => { if (material) materials.add(material); });
+    });
+    materials.forEach((material) => material.dispose());
   }
 
   updateFollower(elapsed, dt) {
@@ -185,7 +211,10 @@ export class TwoohTwoPetShopUI {
         );
       }
     } else if (this.petMesh) {
+      this.petGear?.dispose();
+      this.petGear = null;
       this.scene.remove(this.petMesh);
+      this._disposePetMesh(this.petMesh);
       this.petMesh = null;
     }
     if (!silent) this.openPetShop('kennel');
@@ -260,6 +289,7 @@ export class TwoohTwoPetShopUI {
 
     if (item.slot !== 'care') {
       this.state.equippedPetGear[item.slot] = item.id;
+      this._sync3DPetGear();
       this.h.addToast(`🐾 Equipped <strong>${item.name}</strong> on your pet!`, '#10B981');
     } else {
       this.h.addToast(`🏠 Added <strong>${item.name}</strong> to your home pet setup!`, '#10B981');

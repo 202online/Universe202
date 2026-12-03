@@ -2,9 +2,9 @@
 // THE CHROMA CLUB CASINO, CROWN VAULT VIP ROOM & HOTEL TWO (CENTRAL PLAZA NORTH)
 // 7 HOUSE-ADVANTAGED GAMES • 50 ROOMS + 10 SUITES • 7-NIGHT CHECKOUT GIFT BAGS (1X / MONTH, NON-SELLABLE)
 
-import { SkillsManager } from '../Core/SkillsManager.js';
-import { BankingAndCreditEngine } from '../Core/BankingAndCreditSystem.js';
-import { DailyResetManager } from '../Core/DailyResetAndCaps.js';
+import { SkillsManager } from './SkillsManager.js';
+import { BankingAndCreditEngine } from './BankingAndCreditSystem.js';
+import { DailyResetManager } from './DailyResetAndCaps.js';
 
 const DAILY_NET_PROFIT_CAP = 150000;
 const DAY_MS = 24 * 60 * 60 * 1000;

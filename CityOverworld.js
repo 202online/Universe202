@@ -14,6 +14,7 @@ import { buildQuadrantNeighborhoods } from './QuadrantNeighborhoods.js';
 import { attachQuadrantWaterOverhaul } from './QuadrantWaterOverhaul.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createMaterialLibrary, rn, rr } from './ProceduralMaterials.js';
+import { createProceduralWorldLife } from './ProceduralWorldLife.js';
 
 const PI = Math.PI, HP = PI / 2;
 const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
@@ -137,7 +138,11 @@ window.isDrivableSurface = isDrivableSurface;
 
 export function buildCityOverworld(scene, renderer = null) {
   const L = createMaterialLibrary({ anisotropy: renderer?.capabilities?.getMaxAnisotropy?.() ?? 8 });
-  if (renderer) { renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.0; }
+  if (renderer) {
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.1;
+  }
 renderer.shadowMap.type = THREE.VSMShadowMap;
   // ------------------------------------------------------------------ helpers
   const put = (g, m, x = 0, y = 0, z = 0, par = scene) => { const o = new THREE.Mesh(g, m); o.position.set(x, y, z); o.castShadow = o.receiveShadow = true; par.add(o); return o; };
@@ -3093,6 +3098,7 @@ const colors = ['#EF4444', '#38BDF8', '#F59E0B', '#10B981', '#A855F7'];
   const lerpN = (a, b, k) => a + (b - a) * k;
   buildQuadrantNeighborhoods(scene);
   const updateQuadrantWater = attachQuadrantWaterOverhaul(scene, renderer, L.water);
+  const proceduralWorldLife = createProceduralWorldLife(scene);
   function updateEnvironment(dt) {
     const T = MODES[envState.timeMode], k = 1 - Math.exp(-dt * 2.5), wet = envState.isRaining ? 0.7 : 1;
     cur.top.lerp(V3(...T.top), k); cur.mid.lerp(V3(...T.mid), k); cur.hor.lerp(V3(...T.hor), k); skyU.top.value.copy(cur.top); skyU.mid.value.copy(cur.mid); skyU.hor.value.copy(cur.hor);
@@ -3108,6 +3114,7 @@ const colors = ['#EF4444', '#38BDF8', '#F59E0B', '#10B981', '#A855F7'];
     envState,
     materials: L,
     setFocus(root) { focus = root || null; },
+    proceduralWorldLife,
     updateEnvironment,
     
     updateWorld(elapsed, dt) {
@@ -3148,6 +3155,7 @@ const colors = ['#EF4444', '#38BDF8', '#F59E0B', '#10B981', '#A855F7'];
         c.mesh.rotation.y = c.rt.dir === 1 ? pose.yaw : pose.yaw + Math.PI;
       }
       updateQuadrantWater?.(elapsed, dt, focus?.position || null, window.camera?.position || null, { top: cur.top, hor: cur.hor });
+      proceduralWorldLife.update(elapsed);
       animators.forEach((f) => f(elapsed));
     }
   };

@@ -207,6 +207,7 @@ export class InteriorDecorator25D {
     });
   }
   open() {
+    if (this.isOpen) return;
     const tier = window.state?.ownedResidenceTier || 1;
     const size = Math.min(10, 5 + tier);
     this.gridCols = size;
@@ -215,6 +216,7 @@ export class InteriorDecorator25D {
     this.overlay.querySelector('#u202-int-title').textContent = `MY RESIDENCE — 2.5D INTERIOR STUDIO (${size}x${size})`;
     this.overlay.style.display = 'flex';
     this.isOpen = true;
+    window.presentationTransitions?.enter('home-interior');
     this.canvas.width = window.innerWidth;
     this.canvas.height = window.innerHeight - 135;
     this._loop();
@@ -224,6 +226,9 @@ export class InteriorDecorator25D {
     this.isOpen = false;
     this.overlay.style.display = 'none';
     if (this.animFrameId) cancelAnimationFrame(this.animFrameId);
+    if (window.presentationTransitions?.isActive('home-interior')) {
+      window.presentationTransitions.exit('home-interior');
+    }
     window.saveState?.();
     if (typeof this.onExit === 'function') this.onExit();
   }

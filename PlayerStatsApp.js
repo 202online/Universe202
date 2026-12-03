@@ -1,5 +1,5 @@
 // Universe202/UI/PlayerStatsApp.js
-import { WILD_FISH_SPECIES } from '../Core/WildlifeAndFishCatalog.js';
+import { WILD_FISH_SPECIES } from './WildlifeAndFishCatalog.js';
 
 const FISHING_SAVE_KEY = 'u202_fishing_records_v1';
 

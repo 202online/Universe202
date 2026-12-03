@@ -10,12 +10,22 @@
 
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { selectAssetForDevice } from './AssetManifest.js';
 
 export const VEHICLE_MODELS = [
   { id: 'pack_compact',   name: '2-Door City Compact',             type: 'Car',  tier: 1, seats: 4, topSpeed: 40, price: 9500,   path: './Assets/Vehicles/Cars/generic_passenger_car_pack.glb', subNode: 'Compact' },
   { id: 'pack_hatchback', name: '5-Door Street Hatchback',         type: 'Car',  tier: 1, seats: 4, topSpeed: 42, price: 11500,  path: './Assets/Vehicles/Cars/generic_passenger_car_pack.glb', subNode: 'Hatchback' },
   { id: 'dirtbike_202',   name: '250cc Trail Dirtbike (Tier 2)',   type: 'Bike', tier: 2, seats: 2, topSpeed: 44, price: 12500,  path: './Assets/Vehicles/bikes-atv/dirtbike.glb' },
   { id: 'atv_quad',       name: '4x4 Sport Quad ATV (Tier 2)',     type: 'ATV',  tier: 2, seats: 2, topSpeed: 42, price: 14000,  path: './Assets/Vehicles/bikes-atv/atv.glb' },
+  { id: 'uploaded_city_car', name: 'District Compact Custom',      type: 'Car',  tier: 1, seats: 4, topSpeed: 41, price: 10500, path: './Assets/Vehicles/Cars/upload_city_car.glb' },
+  { id: 'uploaded_muscle',   name: 'Twooh Two Muscle Classic',      type: 'Car',  tier: 3, seats: 2, topSpeed: 55, price: 46000, path: './Assets/Vehicles/Cars/upload_muscle.glb' },
+  { id: 'uploaded_lowpoly_muscle', name: 'Street Muscle Low-Poly',   type: 'Car',  tier: 3, seats: 2, topSpeed: 53, price: 39000, path: './Assets/Vehicles/Cars/upload_lowpoly_muscle.glb' },
+  { id: 'uploaded_eclipse',  name: 'Eclipse Night Coupe',           type: 'Car',  tier: 4, seats: 2, topSpeed: 61, price: 72000, path: './Assets/Vehicles/Cars/upload_eclipse.glb' },
+  { id: 'uploaded_cybertruck', name: 'Cyber Utility Truck',          type: 'Car',  tier: 4, seats: 6, topSpeed: 52, price: 88000, path: './Assets/Vehicles/Cars/upload_cybertruck.glb' },
+  { id: 'uploaded_bmx',      name: 'District BMX',                  type: 'Bike', tier: 1, seats: 1, topSpeed: 28, price: 2800, path: './Assets/Vehicles/Bikes/upload_bmx.glb' },
+  { id: 'uploaded_beta_450', name: 'Beta 450 RX Trail Bike',         type: 'Bike', tier: 3, seats: 1, topSpeed: 48, price: 18500, path: './Assets/Vehicles/Bikes/beta_450_rx.glb' },
+  { id: 'uploaded_motorcycle', name: 'District Street Motorcycle',   type: 'Bike', tier: 3, seats: 2, topSpeed: 58, price: 26000, path: './Assets/Vehicles/Bikes/upload_motorcycle.glb' },
+  { id: 'uploaded_quadzilla', name: 'Quadzilla 500 ATV',             type: 'ATV',  tier: 3, seats: 2, topSpeed: 46, price: 22000, path: './Assets/Vehicles/bikes-atv/atv.glb' },
   { id: 'pack_sedan',     name: '4-Door Midsize Sedan',            type: 'Car',  tier: 2, seats: 4, topSpeed: 46, price: 16500,  path: './Assets/Vehicles/Cars/generic_passenger_car_pack.glb', subNode: 'Sedan' },
   { id: 'pack_wagon',     name: '5-Door Touring Wagon',            type: 'Car',  tier: 2, seats: 4, topSpeed: 45, price: 17500,  path: './Assets/Vehicles/Cars/generic_passenger_car_pack.glb', subNode: 'Wagon' },
   { id: 'impala_96',      name: '1996 Bravado Interceptor V8',     type: 'Car',  tier: 2, seats: 4, topSpeed: 48, price: 18500,  path: './Assets/Vehicles/Cars/1996_chevrolet_impala_ppv.glb' },
@@ -81,15 +91,21 @@ window.DEALERSHIP_BASIC_PAINTS = DEALERSHIP_BASIC_PAINTS;
 
 
 export class VehicleManager {
-  constructor(scene, avatarManager, stage4System, gameState) {
+  constructor(scene, avatarManager, stage4System, gameState, assetLoader = null) {
     this.scene = scene;
     this.avatarMgr = avatarManager;
     this.sys = stage4System;
     this.state = gameState;
-    this.loader = new GLTFLoader();
+    this.loader = new GLTFLoader(assetLoader?.loadingManager);
+    this.isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+    this.assetCache = new Map();
+    this.assetLoads = new Map();
+    this.maxCachedAssets = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ? 3 : 5;
+    this._vehicleLoadToken = 0;
 
     this.activeMesh = null;
     this.activeSpec = null;
+    this.activeLoadPath = null;
     this.currentIdx = -1;
 
     this.isDriving = false;
@@ -102,6 +118,68 @@ export class VehicleManager {
     this.touchKeys = {};
 
     this._injectDrivingControlsAndChopShop();
+  }
+
+  async _loadVehicleAsset(spec) {
+    const loadPath = selectAssetForDevice(spec.path, this.isMobileDevice);
+    const cached = this.assetCache.get(loadPath);
+    if (cached) {
+      cached.lastUsed = performance.now();
+      return { scene: cached.scene.clone(true), path: loadPath };
+    }
+
+    let pending = this.assetLoads.get(loadPath);
+    if (!pending) {
+      pending = this.loader.loadAsync(loadPath).then((gltf) => {
+        const entry = { scene: gltf.scene, lastUsed: performance.now() };
+        this.assetCache.set(loadPath, entry);
+        this.assetLoads.delete(loadPath);
+        this._trimAssetCache(loadPath);
+        return entry.scene;
+      }).catch((error) => {
+        this.assetLoads.delete(loadPath);
+        throw error;
+      });
+      this.assetLoads.set(loadPath, pending);
+    }
+
+    const source = await pending;
+    return { scene: source.clone(true), path: loadPath };
+  }
+
+  _trimAssetCache(keepPath = null) {
+    while (this.assetCache.size > this.maxCachedAssets) {
+      let oldestPath = null;
+      let oldestTime = Infinity;
+      for (const [path, entry] of this.assetCache) {
+        if (path === keepPath || path === this.activeLoadPath) continue;
+        if (entry.lastUsed < oldestTime) {
+          oldestPath = path;
+          oldestTime = entry.lastUsed;
+        }
+      }
+      if (!oldestPath) return;
+      const entry = this.assetCache.get(oldestPath);
+      this.assetCache.delete(oldestPath);
+      this._disposeObjectTree(entry.scene);
+    }
+  }
+
+  _disposeObjectTree(root) {
+    const materials = new Set();
+    root.traverse((child) => {
+      if (child.geometry) child.geometry.dispose();
+      const list = Array.isArray(child.material) ? child.material : [child.material];
+      list.forEach((material) => {
+        if (material) materials.add(material);
+      });
+    });
+    materials.forEach((material) => {
+      Object.values(material).forEach((value) => {
+        if (value?.isTexture) value.dispose();
+      });
+      material.dispose();
+    });
   }
 
   _injectDrivingControlsAndChopShop() {
@@ -223,12 +301,13 @@ export class VehicleManager {
     const spawnX = validSpot.x;
     const spawnZ = validSpot.z;
 
-    this.loader.load(
-      spec.path,
-      (gltf) => {
-        let sourceObj = gltf.scene;
-        if (spec.subNode) {
-          const found = gltf.scene.getObjectByName(spec.subNode);
+    const loadToken = ++this._vehicleLoadToken;
+    this._loadVehicleAsset(spec).then((loaded) => {
+        if (loadToken !== this._vehicleLoadToken) return;
+        this.activeLoadPath = loaded.path;
+        let sourceObj = loaded.scene;
+        if (spec.subNode && loaded.path === spec.path) {
+          const found = loaded.scene.getObjectByName(spec.subNode);
           if (found) sourceObj = found.clone(true);
         }
 
@@ -253,9 +332,8 @@ export class VehicleManager {
         this.activeMesh = wrapper;
         this._applySavedPaintToActiveMesh();
         this.sys?.toast(`Summoned ${spec.name} (Tier ${spec.tier}) — Press F to Drive!`);
-      },
-      undefined,
-      () => {
+      }).catch(() => {
+        if (loadToken !== this._vehicleLoadToken) return;
         const isBike = spec.type !== 'Car';
         const fallback = new THREE.Mesh(
           new THREE.BoxGeometry(isBike ? 0.9 : 2.2, isBike ? 1.1 : 1.3, isBike ? 2.2 : 4.5),
@@ -267,8 +345,7 @@ export class VehicleManager {
         this.activeMesh = fallback;
         this._applySavedPaintToActiveMesh();
         this.sys?.toast(`Summoned ${spec.name} (Tier ${spec.tier}) — Press F to Drive!`);
-      }
-    );
+      });
   }
 
   toggleEnterExitVehicle() {

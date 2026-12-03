@@ -15,7 +15,7 @@ import {
   rollCatchWeightAndScore,
   rollSpeciesForCast,
   resolveMysteryContainer
-} from '../Core/WildlifeAndFishCatalog.js';
+} from './WildlifeAndFishCatalog.js';
 
 const FISHING_SAVE_KEY = 'u202_fishing_records_v1';
 
