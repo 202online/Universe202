@@ -6,9 +6,12 @@
 
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { createProceduralWardrobeItem } from './ProceduralWardrobe.js';
 
 export const AVATAR_CATALOG = {
   bases: [
+    { id: 'base_avaturn_mobile', name: 'Avaturn District Avatar', path: './Assets/Avatars/Base/avaturn_mobile.glb' },
+    { id: 'base_avaturn_high_detail', name: 'Avaturn High-Detail Avatar', path: './Assets/Avatars/Base/avaturn_high_detail.glb' },
     { id: 'base_runner_m', name: 'District Runner M1', path: './Assets/Avatars/Base/runner_male.glb' },
     { id: 'base_runner_f', name: 'District Runner F1', path: './Assets/Avatars/Base/runner_female.glb' }
   ],
@@ -46,21 +49,56 @@ export const CUTSCENE_TEMPLATES = [
 ];
 
 export class AvatarManager {
-  constructor(scene, camera, gameState, stage4System) {
+  constructor(scene, camera, gameState, stage4System, assetLoader = null) {
     this.scene = scene;
     this.camera = camera;
     this.state = gameState;
     this.sys = stage4System;
-    this.loader = new GLTFLoader();
+    this.loader = new GLTFLoader(assetLoader?.loadingManager);
+    this.isMobileDevice = Boolean(
+      navigator.maxTouchPoints > 0 ||
+      /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)
+    );
+    this._idleTime = 0;
+    this._walkPhase = 0;
+    this._walkBlend = 0;
+    this.animationState = 'idle';
+    this._activeEmote = null;
+    this._emoteRemaining = 0;
+    this._resumeAnimationState = 'idle';
+    this._avatarBones = new Map();
+    this._wardrobeModels = new Map();
+    this._proceduralWardrobe = new Map();
+    this._equippedCatalogItems = new Map();
+    this._wardrobeLoadTokens = new Map();
+    this._baseLoadToken = 0;
+    this._presentation = new THREE.Group();
 
     this.playerRoot = new THREE.Group();
-        this.playerRoot.scale.setScalar(0.82);
+    this.playerRoot.scale.setScalar(0.82);
     this.playerRoot.position.set(0, 0.25, -4);
     this.scene.add(this.playerRoot);
+    this.playerRoot.add(this._presentation);
+
+    const aura = new THREE.Mesh(
+      new THREE.TorusGeometry(0.72, 0.025, 8, 32),
+      new THREE.MeshBasicMaterial({ color: '#00E5FF', transparent: true, opacity: 0.55, toneMapped: false })
+    );
+    aura.rotation.x = -Math.PI / 2;
+    aura.position.y = 0.03;
+    this._presentation.add(aura);
+    this._aura = aura;
+
+    const rimLight = new THREE.PointLight('#00E5FF', 0.7, 5, 2);
+    rimLight.position.set(0, 1.6, 0.8);
+    this._presentation.add(rimLight);
 
     this.avatarModel = null;
+    const savedBase = AVATAR_CATALOG.bases.some((base) => base.id === this.state.avatarBaseId)
+      ? this.state.avatarBaseId
+      : 'base_avaturn_mobile';
     this.equipped = {
-      base: 'base_runner_m',
+      base: this.isMobileDevice ? 'base_avaturn_mobile' : savedBase,
       Tops: 'top_202_windbreaker',
       Bottoms: 'bot_cargo_stealth',
       Footwear: 'shoe_202_kicks',
@@ -69,6 +107,8 @@ export class AvatarManager {
 
     this.isShowcaseZoom = false;
     this.showcaseYaw = 0;
+    this._showcaseCam = new THREE.Vector3();
+    this._showcaseTarget = new THREE.Vector3();
 
     this.adSettings = this.state.adSettings || {
       masterRealAdsEnabled: false,
@@ -129,44 +169,271 @@ export class AvatarManager {
 
     this.avatarModel = rig;
     this.playerRoot.add(rig);
+    this._prepareAvatarModel(rig);
+  }
+
+  _prepareAvatarModel(model, registerBones = true) {
+    if (registerBones) this._avatarBones.clear();
+    model.traverse((child) => {
+      if (registerBones && child.isBone && child.name) this._avatarBones.set(child.name, {
+        bone: child,
+        rotation: child.rotation.clone()
+      });
+      if (!child.isMesh) return;
+      child.castShadow = true;
+      child.receiveShadow = true;
+      const materials = Array.isArray(child.material) ? child.material : [child.material];
+      materials.forEach((material) => {
+        if (!material || material.isShaderMaterial) return;
+        if ('envMapIntensity' in material) material.envMapIntensity = Math.max(material.envMapIntensity || 0, 1.15);
+        if ('roughness' in material) material.roughness = Math.min(material.roughness, 0.72);
+      });
+    });
+  }
+
+  _applyBoneRotation(name, x = 0, y = 0, z = 0) {
+    const pose = this._avatarBones.get(name);
+    if (!pose) return;
+    pose.bone.rotation.set(
+      pose.rotation.x + x,
+      pose.rotation.y + y,
+      pose.rotation.z + z
+    );
+  }
+
+  _attachWardrobeModel(category, model) {
+    const avatarBones = new Map();
+    this.avatarModel.traverse((child) => {
+      if (child.isBone && child.name && !avatarBones.has(child.name)) avatarBones.set(child.name, child);
+    });
+
+    let skinnedMeshCount = 0;
+    let missingBone = null;
+    model.traverse((child) => {
+      if (!child.isSkinnedMesh) return;
+      skinnedMeshCount++;
+      const replacementBones = child.skeleton.bones.map((bone) => {
+        const replacement = avatarBones.get(bone.name);
+        if (!replacement && !missingBone) missingBone = bone.name;
+        return replacement || bone;
+      });
+      if (!missingBone) {
+        child.bind(new THREE.Skeleton(replacementBones, child.skeleton.boneInverses), child.bindMatrix);
+      }
+    });
+
+    if (missingBone) {
+      this._disposeWardrobeModel(model);
+      this.sys?.toast(`Cannot equip ${category}: avatar is missing the "${missingBone}" rig bone.`);
+      return false;
+    }
+
+    if (skinnedMeshCount === 0) {
+      this._disposeWardrobeModel(model);
+      this.sys?.toast(`Cannot equip ${category}: clothing GLB has no skinned mesh.`);
+      return false;
+    }
+
+    this._prepareAvatarModel(model, false);
+    this.avatarModel.add(model);
+    this._wardrobeModels.set(category, model);
+    return true;
   }
 
   loadBaseAvatar(baseId) {
-    const spec = AVATAR_CATALOG.bases.find(b => b.id === baseId) || AVATAR_CATALOG.bases[0];
+    let spec = AVATAR_CATALOG.bases.find(b => b.id === baseId) || AVATAR_CATALOG.bases[0];
+    if (this.isMobileDevice && spec.id === 'base_avaturn_high_detail') {
+      this.sys?.toast('High-detail avatar is disabled on mobile; using the lightweight avatar instead.');
+      spec = AVATAR_CATALOG.bases.find((base) => base.id === 'base_avaturn_mobile') || spec;
+    }
     this.equipped.base = spec.id;
+    const loadToken = ++this._baseLoadToken;
 
     this.loader.load(
       spec.path,
       (gltf) => {
-        if (this.avatarModel) this.playerRoot.remove(this.avatarModel);
+        if (loadToken !== this._baseLoadToken) {
+          this._disposeWardrobeModel(gltf.scene);
+          return;
+        }
+        const wardrobeToRestore = Array.from(this._wardrobeModels.keys())
+          .map((category) => [category, this.equipped[category]]);
+        const proceduralToRestore = Array.from(this._equippedCatalogItems.values());
+        this._proceduralWardrobe.forEach((outfit) => outfit.dispose());
+        this._proceduralWardrobe.clear();
+        if (this.avatarModel) {
+          this.playerRoot.remove(this.avatarModel);
+          this._disposeWardrobeModel(this.avatarModel);
+        }
         const model = gltf.scene;
         const box = new THREE.Box3().setFromObject(model);
         const size = new THREE.Vector3();
         box.getSize(size);
         model.scale.setScalar(2.4 / (Math.max(size.x, size.y, size.z) || 1));
-        model.traverse((c) => { if (c.isMesh) { c.castShadow = true; c.receiveShadow = true; } });
+        this._prepareAvatarModel(model);
         this.avatarModel = model;
         this.playerRoot.add(model);
+        this.state.avatarBaseId = spec.id;
+        window.saveState?.();
+        this._wardrobeModels.clear();
+        for (const [category, itemId] of wardrobeToRestore) {
+          if (itemId) this._loadWardrobeItem(category, itemId);
+        }
+        proceduralToRestore.forEach((item) => this.equipCatalogItem(item));
+        window.dispatchEvent(new CustomEvent('u202-avatar-ready', {
+          detail: { baseId: spec.id }
+        }));
       },
       undefined,
-      () => {}
+      (error) => {
+        if (loadToken !== this._baseLoadToken) return;
+        console.error(`[AvatarManager] Failed loading avatar base "${spec.id}":`, error);
+        this.sys?.toast(`Unable to load ${spec.name}; keeping the current avatar.`);
+      }
     );
+  }
+
+  setAnimationState(state) {
+    const supportedStates = ['idle', 'walk', 'drive', 'sit', 'dance'];
+    if (!supportedStates.includes(state)) return false;
+    this.animationState = state;
+    return true;
+  }
+
+  playEmote(emote = 'wave', durationMs = 1800) {
+    if (!['wave', 'cheer', 'dance'].includes(emote)) return false;
+    this._resumeAnimationState = this.animationState;
+    this._activeEmote = emote;
+    this._emoteRemaining = Math.max(250, durationMs) / 1000;
+    return true;
+  }
+
+  update(dt, input = {}) {
+    if (!this.avatarModel || !Number.isFinite(dt)) return;
+    this._idleTime += dt;
+    if (this._emoteRemaining > 0) {
+      this._emoteRemaining = Math.max(0, this._emoteRemaining - dt);
+      if (this._emoteRemaining === 0) {
+        this._activeEmote = null;
+        this.animationState = this._resumeAnimationState;
+      }
+    }
+
+    const requestedState = input.animation || this.animationState;
+    const currentState = this._activeEmote || (requestedState === 'idle' && (input.moving || input.w) ? 'walk' : requestedState);
+    const moving = currentState === 'walk' || Boolean(input.moving || input.w);
+    const blendRate = Math.min(1, dt * 7);
+    this._walkBlend += ((moving ? 1 : 0) - this._walkBlend) * blendRate;
+    this._walkPhase += dt * (input.shift ? 9 : 6) * this._walkBlend;
+
+    const breath = Math.sin(this._idleTime * 2.1);
+    const swing = Math.sin(this._walkPhase) * 0.38 * this._walkBlend;
+    let leftLeg = swing, rightLeg = -swing, leftArm = -swing * 0.6, rightArm = swing * 0.6;
+    let leftElbow = 0, rightElbow = 0, leftArmRoll = 0, rightArmRoll = 0;
+    if (currentState === 'drive') {
+      leftArm = -0.42; rightArm = -0.42; leftElbow = -0.35; rightElbow = -0.35;
+    } else if (currentState === 'sit') {
+      leftLeg = -1.05; rightLeg = -1.05; leftElbow = -0.12; rightElbow = -0.12;
+    } else if (currentState === 'dance' || currentState === 'cheer') {
+      leftArm = -1.25; rightArm = -1.25;
+      leftArmRoll = -0.25; rightArmRoll = 0.25;
+      leftLeg = Math.sin(this._idleTime * 5) * 0.16;
+      rightLeg = -leftLeg;
+    } else if (currentState === 'wave') {
+      rightArm = -1.45 + Math.sin(this._idleTime * 9) * 0.18;
+      rightArmRoll = -0.45;
+      rightElbow = -0.35;
+    }
+
+    this._applyBoneRotation('Spine', breath * 0.012, 0, 0);
+    this._applyBoneRotation('Spine1', breath * 0.018, 0, 0);
+    this._applyBoneRotation('LeftUpLeg', leftLeg, 0, 0);
+    this._applyBoneRotation('RightUpLeg', rightLeg, 0, 0);
+    this._applyBoneRotation('LeftLeg', currentState === 'sit' ? 1.15 : Math.max(0, -swing) * 0.7, 0, 0);
+    this._applyBoneRotation('RightLeg', currentState === 'sit' ? 1.15 : Math.max(0, swing) * 0.7, 0, 0);
+    this._applyBoneRotation('LeftArm', leftArm, 0, leftArmRoll);
+    this._applyBoneRotation('RightArm', rightArm, 0, rightArmRoll);
+    this._applyBoneRotation('LeftForeArm', leftElbow, 0, 0);
+    this._applyBoneRotation('RightForeArm', rightElbow, 0, 0);
+    if (this._avatarBones.size === 0) this.avatarModel.position.y = breath * 0.012;
+
+    this._aura.rotation.z += dt * 0.45;
+    this._aura.material.opacity = 0.42 + Math.sin(this._idleTime * 2.4) * 0.1;
+  }
+
+  async _loadWardrobeItem(category, itemId) {
+    const item = (AVATAR_CATALOG.wardrobe[category] || []).find((entry) => entry.id === itemId);
+    if (!item || !this.avatarModel) return false;
+
+    const token = (this._wardrobeLoadTokens.get(category) || 0) + 1;
+    this._wardrobeLoadTokens.set(category, token);
+    try {
+      const gltf = await this.loader.loadAsync(item.path);
+      if (this._wardrobeLoadTokens.get(category) !== token || !this.avatarModel) {
+        this._disposeWardrobeModel(gltf.scene);
+        return false;
+      }
+      const previous = this._wardrobeModels.get(category);
+      if (previous) {
+        this.avatarModel.remove(previous);
+        this._disposeWardrobeModel(previous);
+      }
+      return this._attachWardrobeModel(category, gltf.scene);
+    } catch (error) {
+      if (this._wardrobeLoadTokens.get(category) === token) {
+        this.sys?.toast(`Unable to load ${item.name}: outfit asset is unavailable.`);
+      }
+      return false;
+    }
+  }
+
+  _disposeWardrobeModel(model) {
+    const geometries = new Set();
+    const materials = new Set();
+    const textures = new Set();
+    model.traverse((child) => {
+      if (child.geometry) geometries.add(child.geometry);
+      const list = Array.isArray(child.material) ? child.material : [child.material];
+      list.forEach((material) => { if (material) materials.add(material); });
+    });
+    geometries.forEach((geometry) => geometry.dispose());
+    materials.forEach((material) => {
+      Object.values(material).forEach((value) => {
+        if (value?.isTexture) textures.add(value);
+      });
+      material.dispose();
+    });
+    textures.forEach((texture) => texture.dispose());
   }
 
   equipWardrobeItem(category, itemId) {
     const item = (AVATAR_CATALOG.wardrobe[category] || []).find(i => i.id === itemId);
     if (!item) return;
+    const previousItemId = this.equipped[category];
     this.equipped[category] = item.id;
+    this._loadWardrobeItem(category, item.id).then((equipped) => {
+      if (equipped) this.sys?.toast(`Equipped ${item.name}!`);
+      else if (this.equipped[category] === item.id) this.equipped[category] = previousItemId;
+    });
+  }
 
-    if (this.avatarModel && this.avatarModel.children && item.color) {
-      if (category === 'Tops' && this.avatarModel.children[0]?.material) {
-        this.avatarModel.children[0].material.color.set(item.color);
-      }
-      if (category === 'Bottoms' && this.avatarModel.children[1]?.material) {
-        this.avatarModel.children[1].material.color.set(item.color);
-      }
-    }
-    this.sys?.toast(`Equipped ${item.name}!`);
+  equipCatalogItem(item, palette = null) {
+    if (!item?.slot || !this.avatarModel) return false;
+    const previous = this._proceduralWardrobe.get(item.slot);
+    previous?.dispose();
+    const outfit = createProceduralWardrobeItem(this.avatarModel, item, palette);
+    if (!outfit) return false;
+    this._proceduralWardrobe.set(item.slot, outfit);
+    this._equippedCatalogItems.set(item.slot, item);
+    this.equipped[item.slot] = item.id;
+    return true;
+  }
+
+  clearCatalogItem(slot) {
+    this._proceduralWardrobe.get(slot)?.dispose();
+    this._proceduralWardrobe.delete(slot);
+    this._equippedCatalogItems.delete(slot);
+    this.equipped[slot] = null;
   }
 
   toggleShowcaseZoom(forceState = null) {
@@ -185,13 +452,15 @@ export class AvatarManager {
       if (keys['d'] || keys['arrowright']) this.showcaseYaw += 2.2 * dt;
       this.playerRoot.rotation.y = this.showcaseYaw;
 
-      const closeCam = new THREE.Vector3(p.x, p.y + 1.55, p.z + 3.4);
-      this.camera.position.lerp(closeCam, 0.16);
-      this.camera.lookAt(p.x, p.y + 1.35, p.z);
+      this._showcaseCam.set(p.x, p.y + 1.55, p.z + 3.4);
+      this.camera.position.lerp(this._showcaseCam, 0.16);
+      this._showcaseTarget.set(p.x, p.y + 1.35, p.z);
+      this.camera.lookAt(this._showcaseTarget);
     } else {
-      const followCam = new THREE.Vector3(p.x, 34, p.z - 38);
-      this.camera.position.lerp(followCam, 0.14);
-      this.camera.lookAt(p.x, 0.5, p.z + 10);
+      this._showcaseCam.set(p.x, 34, p.z - 38);
+      this.camera.position.lerp(this._showcaseCam, 0.14);
+      this._showcaseTarget.set(p.x, 0.5, p.z + 10);
+      this.camera.lookAt(this._showcaseTarget);
     }
   }
   playLiveClonedCutscene(templateId, onComplete = null) {
@@ -284,6 +553,9 @@ export class AvatarManager {
     bodyEl.innerHTML = `
       <div class="u202-grid">
         <div class="u202-card">
+          <div class="u202-gold">3D AVATAR QUALITY</div>
+          <button class="u202-pill-btn" data-base="base_avaturn_mobile">Lightweight Avatar (Mobile)</button>
+          ${this.isMobileDevice ? '' : '<button class="u202-pill-btn" data-base="base_avaturn_high_detail">High-Detail Avatar (Desktop)</button>'}
           <div class="u202-gold">WARDROBE QUICK-SWAP</div>
           ${Object.entries(AVATAR_CATALOG.wardrobe).map(([cat, items]) => `
             <div style="margin-top:6px;">
@@ -334,6 +606,9 @@ export class AvatarManager {
         const [cat, id] = btn.getAttribute('data-equip').split(':');
         this.equipWardrobeItem(cat, id);
       };
+    });
+    bodyEl.querySelectorAll('[data-base]').forEach((btn) => {
+      btn.onclick = () => this.loadBaseAvatar(btn.getAttribute('data-base'));
     });
 
     bodyEl.querySelectorAll('input[type="checkbox"]').forEach(cb => {

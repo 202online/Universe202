@@ -3,11 +3,11 @@
 // HORIZONTAL SWIPE FOR MAIN CATEGORIES + TOP DROPDOWNS FOR SUB-CATEGORIES
 // STANDALONE READ-ONLY OVERLAY — DOES NOT MODIFY ANY WORLD BUILDINGS OR PORTALS
 
-import { SKILL_CATEGORIES, SkillsManager } from '../Core/SkillsManager.js';
-import { RARITY_CONFIG, SPECIES_CONFIG } from '../Core/PetCareAndSitterSystem.js';
-import { BankingAndCreditEngine } from '../Core/BankingAndCreditSystem.js';
-import { WILD_FISH_SPECIES, AQUARIUM_PET_FISH } from '../Core/WildlifeAndFishCatalog.js';
-import { GridlockGarageManager } from '../Core/GridlockGarageCatalog.js';
+import { SKILL_CATEGORIES, SkillsManager } from './SkillsManager.js';
+import { RARITY_CONFIG, SPECIES_CONFIG } from './PetCareAndSitterSystem.js';
+import { BankingAndCreditEngine } from './BankingAndCreditSystem.js';
+import { WILD_FISH_SPECIES, AQUARIUM_PET_FISH } from './WildlifeAndFishCatalog.js';
+import { GridlockGarageManager } from './GridlockGarageCatalog.js';
 import { MAYORAL_CANDIDATES } from './Channel1Broadcast.js';
 import { ZIMU_100_CARDS } from './ZimuDuelBoard.js';
 
