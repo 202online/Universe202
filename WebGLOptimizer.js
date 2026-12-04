@@ -262,12 +262,13 @@ export class WebGLOptimizer {
       if (this._hudVisible && this._hudEl && this.renderer?.info) {
         const r = this.renderer.info.render;
         const m = this.renderer.info.memory;
+        const quality = window.mobileQuality;
+        const startup = window.u202StartupTimeMs;
         this._hudEl.innerHTML =
-          `⚡ <strong>${this._currentFps} FPS</strong> • ` +
-          `Draws: <strong>${r.calls}</strong> <span style="color:#10B981">(-${this._stats.drawCallsSaved} batched)</span> • ` +
-          `Tris: <strong>${Math.round(r.triangles / 1000)}k</strong> • ` +
-          `Lights: <strong>${this._stats.activeLights}/${this._stats.totalLights}</strong> • ` +
-          `Geoms/Tex: ${m.geometries}/${m.textures}`;
+          `<strong>${this._currentFps} FPS</strong> · ${this._currentFps > 0 ? (1000 / this._currentFps).toFixed(1) : '--'} ms/frame<br>` +
+          `Draws ${r.calls} · Triangles ${Math.round(r.triangles / 1000)}k · Lights ${this._stats.activeLights}/${this._stats.totalLights}<br>` +
+          `Quality ${quality ? `${quality.tier}${quality.isMobile ? ' mobile' : ''}` : 'n/a'} · Pixel ratio ${this.renderer.getPixelRatio().toFixed(2)} · ` +
+          `Startup ${Number.isFinite(startup) ? `${(startup / 1000).toFixed(1)}s` : 'loading'} · Geometries/Textures ${m.geometries}/${m.textures}`;
       }
     }
   }
@@ -294,18 +295,40 @@ export class WebGLOptimizer {
     const div = document.createElement('div');
     div.id = 'u202-perf-hud';
     div.style.cssText =
-      'position:fixed;bottom:52px;left:14px;z-index:35;display:none;' +
+      'position:fixed;top:max(188px,calc(env(safe-area-inset-top) + 180px));left:12px;right:12px;z-index:35;display:none;' +
       'background:rgba(15,23,42,0.92);border:1px solid #10B981;border-radius:10px;' +
-      'padding:6px 11px;font-size:11px;color:#e2e8f0;pointer-events:none;' +
+      'padding:8px 10px;font-size:11px;line-height:1.55;color:#e2e8f0;pointer-events:none;' +
       'box-shadow:0 6px 18px rgba(0,0,0,0.5);';
     document.body.appendChild(div);
     this._hudEl = div;
+
+    const toggle = document.createElement('button');
+    toggle.id = 'u202-perf-toggle';
+    toggle.type = 'button';
+    toggle.textContent = '📊 Perf';
+    toggle.setAttribute('aria-label', 'Show performance information');
+    toggle.style.cssText =
+      'position:fixed;top:max(140px,calc(env(safe-area-inset-top) + 132px));right:12px;z-index:35;' +
+      'display:none;min-height:36px;padding:6px 10px;border:1px solid #10B981;border-radius:10px;' +
+      'background:rgba(15,23,42,.94);color:#e2e8f0;font-size:12px;font-weight:700;touch-action:manipulation;';
+    document.body.appendChild(toggle);
+    const syncToggleVisibility = () => {
+      toggle.style.display = window.matchMedia('(pointer: coarse)').matches ? 'block' : 'none';
+    };
+    syncToggleVisibility();
+    window.addEventListener('resize', syncToggleVisibility);
+    toggle.addEventListener('click', () => {
+      this._hudVisible = !this._hudVisible;
+      div.style.display = this._hudVisible ? 'block' : 'none';
+      toggle.setAttribute('aria-label', this._hudVisible ? 'Hide performance information' : 'Show performance information');
+    });
 
     window.addEventListener('keydown', (e) => {
       if (e.key === 'F9') {
         e.preventDefault();
         this._hudVisible = !this._hudVisible;
         div.style.display = this._hudVisible ? 'block' : 'none';
+        toggle.setAttribute('aria-label', this._hudVisible ? 'Hide performance information' : 'Show performance information');
       }
     });
   }

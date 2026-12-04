@@ -7,6 +7,8 @@ export { ASSET_MANIFEST } from './AssetManifest.js';
 
 export class AssetLoadingManager {
   constructor() {
+    this.startedAt = performance.now();
+    this.startupReadyMs = null;
     this.overlay = document.getElementById('u202-asset-loader');
     this.title = document.getElementById('u202-asset-loader-title');
     this.detail = document.getElementById('u202-asset-loader-detail');
@@ -27,6 +29,7 @@ export class AssetLoadingManager {
     };
     this.loadingManager.onLoad = () => {
       this.active = false;
+      this._recordStartupReady();
       window.setTimeout(() => this._hideIfIdle(), 180);
     };
     this.loadingManager.onError = (url) => {
@@ -36,7 +39,10 @@ export class AssetLoadingManager {
 
   completeBootstrap() {
     this.bootstrapComplete = true;
-    if (!this.active) this._hideIfIdle();
+    if (!this.active) {
+      this._recordStartupReady();
+      this._hideIfIdle();
+    }
   }
 
   report() {
@@ -68,6 +74,12 @@ export class AssetLoadingManager {
     window.setTimeout(() => {
       if (!this.active) this.overlay.hidden = true;
     }, 240);
+  }
+
+  _recordStartupReady() {
+    if (!this.bootstrapComplete || this.active || this.startupReadyMs !== null) return;
+    this.startupReadyMs = performance.now() - this.startedAt;
+    window.u202StartupTimeMs = this.startupReadyMs;
   }
 
   _label(url) {
